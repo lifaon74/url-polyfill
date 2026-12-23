@@ -41,8 +41,108 @@
     return encodeURIComponent(value).replace(/%20/g, '+');
   };
 
+  /**
+   * Decode bytes as UTF-8, replacing malformed sequences with U+FFFD
+   * (like TextDecoder, which is not available in IE11).
+   */
+  var utf8Decode = function(bytes) {
+    var out = '';
+    var i = 0;
+    var length = bytes.length;
+    while (i < length) {
+      var lead = bytes[i++];
+      if (lead <= 0x7F) {
+        out += String.fromCharCode(lead);
+        continue;
+      }
+      var needed = 0;
+      var codePoint = 0;
+      var lower = 0x80;
+      var upper = 0xBF;
+      if (lead >= 0xC2 && lead <= 0xDF) {
+        needed = 1;
+        codePoint = lead & 0x1F;
+      } else if (lead >= 0xE0 && lead <= 0xEF) {
+        needed = 2;
+        codePoint = lead & 0x0F;
+        if (lead === 0xE0) {
+          lower = 0xA0;
+        } else if (lead === 0xED) {
+          upper = 0x9F;
+        }
+      } else if (lead >= 0xF0 && lead <= 0xF4) {
+        needed = 3;
+        codePoint = lead & 0x07;
+        if (lead === 0xF0) {
+          lower = 0x90;
+        } else if (lead === 0xF4) {
+          upper = 0x8F;
+        }
+      } else {
+        out += '\uFFFD';
+        continue;
+      }
+      var seen = 0;
+      var valid = true;
+      while (seen < needed) {
+        if (i >= length) {
+          valid = false;
+          break;
+        }
+        var next = bytes[i];
+        if (next < lower || next > upper) {
+          valid = false;
+          break;
+        }
+        lower = 0x80;
+        upper = 0xBF;
+        codePoint = (codePoint << 6) | (next & 0x3F);
+        i++;
+        seen++;
+      }
+      if (!valid) {
+        out += '\uFFFD';
+        continue;
+      }
+      if (codePoint > 0xFFFF) {
+        codePoint -= 0x10000;
+        out += String.fromCharCode(0xD800 + (codePoint >> 10), 0xDC00 + (codePoint & 0x3FF));
+      } else {
+        out += String.fromCharCode(codePoint);
+      }
+    }
+    return out;
+  };
+
+  /**
+   * Percent-decode like the WHATWG URL parser: `+` is a space, valid %XX escapes
+   * are decoded as UTF-8 with U+FFFD for malformed bytes, and a stray `%` stays
+   * literal text instead of throwing URIError.
+   */
   var deserializeParam = function(value) {
-    return decodeURIComponent(String(value).replace(/\+/g, ' '));
+    var input = String(value).replace(/\+/g, ' ');
+    var out = '';
+    var bytes = [];
+    for (var i = 0; i < input.length; i++) {
+      var char = input.charAt(i);
+      if (char === '%' && i + 2 < input.length) {
+        var hex = input.substr(i + 1, 2);
+        if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+          bytes.push(parseInt(hex, 16));
+          i += 2;
+          continue;
+        }
+      }
+      if (bytes.length > 0) {
+        out += utf8Decode(bytes);
+        bytes = [];
+      }
+      out += char;
+    }
+    if (bytes.length > 0) {
+      out += utf8Decode(bytes);
+    }
+    return out;
   };
 
   var polyfillURLSearchParams = function() {
@@ -241,6 +341,9 @@
         var attributes = searchString.split('&');
         var attribute;
         for (var i = 0; i < attributes.length; i++) {
+          if (attributes[i] === '') {
+            continue;
+          }
           attribute = attributes[i].split('=');
           this.append(
             deserializeParam(attribute[0]),
